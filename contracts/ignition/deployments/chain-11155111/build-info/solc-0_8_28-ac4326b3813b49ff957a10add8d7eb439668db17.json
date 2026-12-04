@@ -1,0 +1,49 @@
+{
+  "_format": "hh3-sol-build-info-1",
+  "id": "solc-0_8_28-ac4326b3813b49ff957a10add8d7eb439668db17",
+  "solcVersion": "0.8.28",
+  "solcLongVersion": "0.8.28+commit.7893614a",
+  "compilerType": "solc",
+  "toolVersions": {
+    "hardhat": "3.22.0"
+  },
+  "userSourceNameMap": {
+    "contracts/TaskBounty.sol": "project/contracts/TaskBounty.sol"
+  },
+  "input": {
+    "language": "Solidity",
+    "settings": {
+      "evmVersion": "cancun",
+      "optimizer": {
+        "enabled": true,
+        "runs": 200
+      },
+      "outputSelection": {
+        "*": {
+          "": [
+            "ast"
+          ],
+          "*": [
+            "abi",
+            "evm.bytecode.linkReferences",
+            "evm.bytecode.object",
+            "evm.bytecode.opcodes",
+            "evm.bytecode.sourceMap",
+            "evm.deployedBytecode.immutableReferences",
+            "evm.deployedBytecode.linkReferences",
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.opcodes",
+            "evm.deployedBytecode.sourceMap",
+            "evm.methodIdentifiers"
+          ]
+        }
+      },
+      "remappings": []
+    },
+    "sources": {
+      "project/contracts/TaskBounty.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\n\n/// @title TaskBounty - Decentralized ETH bounties with deadlines and refunds.\n/// @notice Posters lock an ETH reward and set a deadline. Workers submit proof of completion.\n///         The poster approves a submission to release the reward, or cancels and reclaims the\n///         ETH after the deadline passes without an approved winner.\ncontract TaskBounty {\n    enum TaskStatus {\n        Open,\n        Completed,\n        Cancelled\n    }\n\n    struct Task {\n        uint256 id;\n        address poster;\n        string title;\n        string description;\n        uint256 reward;\n        uint64 deadline;\n        TaskStatus status;\n        address winner;\n        uint256 winningSubmissionId;\n        uint256 submissionCount;\n    }\n\n    struct Submission {\n        uint256 id;\n        uint256 taskId;\n        address worker;\n        string proofUrl;\n        uint64 submittedAt;\n        bool approved;\n    }\n\n    uint256 public taskCount;\n    mapping(uint256 => Task) private _tasks;\n    mapping(uint256 => Submission[]) private _submissions;\n    mapping(uint256 => mapping(address => bool)) public hasSubmitted;\n\n    event TaskCreated(\n        uint256 indexed taskId,\n        address indexed poster,\n        string title,\n        string description,\n        uint256 reward,\n        uint64 deadline\n    );\n    event WorkSubmitted(\n        uint256 indexed taskId,\n        uint256 indexed submissionId,\n        address indexed worker,\n        string proofUrl\n    );\n    event TaskApproved(\n        uint256 indexed taskId,\n        uint256 indexed submissionId,\n        address indexed winner,\n        uint256 reward\n    );\n    event TaskCancelled(\n        uint256 indexed taskId,\n        address indexed poster,\n        uint256 refundedAmount\n    );\n\n    error InvalidTitle();\n    error InvalidDescription();\n    error ZeroReward();\n    error InvalidDeadline();\n    error TaskNotFound(uint256 taskId);\n    error TaskNotOpen(uint256 taskId);\n    error DeadlinePassed(uint256 taskId);\n    error DeadlineNotReached(uint256 taskId);\n    error PosterCannotSubmit();\n    error InvalidSubmission();\n    error AlreadySubmitted(uint256 taskId, address worker);\n    error SubmissionNotFound(uint256 taskId, uint256 submissionId);\n    error NotTaskPoster(uint256 taskId, address caller);\n    error TransferFailed();\n\n    /// @notice Post a new task funded with an ETH bounty and a submission deadline.\n    function createTask(\n        string calldata title,\n        string calldata description,\n        uint64 deadline\n    ) external payable returns (uint256 taskId) {\n        uint256 titleLen = bytes(title).length;\n        if (titleLen == 0 || titleLen > 120) revert InvalidTitle();\n\n        uint256 descLen = bytes(description).length;\n        if (descLen == 0 || descLen > 1000) revert InvalidDescription();\n\n        if (msg.value == 0) revert ZeroReward();\n        if (deadline <= block.timestamp) revert InvalidDeadline();\n\n        taskId = ++taskCount;\n        _tasks[taskId] = Task({\n            id: taskId,\n            poster: msg.sender,\n            title: title,\n            description: description,\n            reward: msg.value,\n            deadline: deadline,\n            status: TaskStatus.Open,\n            winner: address(0),\n            winningSubmissionId: 0,\n            submissionCount: 0\n        });\n\n        emit TaskCreated(taskId, msg.sender, title, description, msg.value, deadline);\n    }\n\n    /// @notice Submit work (proof link or summary) for an open task before its deadline.\n    function submitWork(uint256 taskId, string calldata proofUrl) external returns (uint256 submissionId) {\n        Task storage t = _getTask(taskId);\n        if (t.status != TaskStatus.Open) revert TaskNotOpen(taskId);\n        if (block.timestamp >= t.deadline) revert DeadlinePassed(taskId);\n        if (msg.sender == t.poster) revert PosterCannotSubmit();\n        if (hasSubmitted[taskId][msg.sender]) revert AlreadySubmitted(taskId, msg.sender);\n\n        uint256 proofLen = bytes(proofUrl).length;\n        if (proofLen == 0 || proofLen > 300) revert InvalidSubmission();\n\n        hasSubmitted[taskId][msg.sender] = true;\n        submissionId = ++t.submissionCount;\n        _submissions[taskId].push(\n            Submission({\n                id: submissionId,\n                taskId: taskId,\n                worker: msg.sender,\n                proofUrl: proofUrl,\n                submittedAt: uint64(block.timestamp),\n                approved: false\n            })\n        );\n\n        emit WorkSubmitted(taskId, submissionId, msg.sender, proofUrl);\n    }\n\n    /// @notice Approve a submission and release the escrowed ETH reward to the worker.\n    function approveSubmission(uint256 taskId, uint256 submissionId) external {\n        Task storage t = _getTask(taskId);\n        if (msg.sender != t.poster) revert NotTaskPoster(taskId, msg.sender);\n        if (t.status != TaskStatus.Open) revert TaskNotOpen(taskId);\n        if (submissionId == 0 || submissionId > _submissions[taskId].length) {\n            revert SubmissionNotFound(taskId, submissionId);\n        }\n\n        Submission storage s = _submissions[taskId][submissionId - 1];\n        uint256 payout = t.reward;\n\n        // Effects before interaction (re-entrancy safe)\n        t.status = TaskStatus.Completed;\n        t.reward = 0;\n        t.winner = s.worker;\n        t.winningSubmissionId = submissionId;\n        s.approved = true;\n\n        emit TaskApproved(taskId, submissionId, s.worker, payout);\n\n        (bool ok, ) = s.worker.call{value: payout}(\"\");\n        if (!ok) revert TransferFailed();\n    }\n\n    /// @notice Cancel an uncompleted task after its deadline and refund the ETH bounty to the poster.\n    function cancelAndRefund(uint256 taskId) external {\n        Task storage t = _getTask(taskId);\n        if (msg.sender != t.poster) revert NotTaskPoster(taskId, msg.sender);\n        if (t.status != TaskStatus.Open) revert TaskNotOpen(taskId);\n        if (block.timestamp < t.deadline) revert DeadlineNotReached(taskId);\n\n        uint256 refund = t.reward;\n\n        // Effects before interaction (re-entrancy safe)\n        t.status = TaskStatus.Cancelled;\n        t.reward = 0;\n\n        emit TaskCancelled(taskId, t.poster, refund);\n\n        (bool ok, ) = t.poster.call{value: refund}(\"\");\n        if (!ok) revert TransferFailed();\n    }\n\n    // ------------------------------------------------------------------ views\n\n    function getTask(uint256 taskId) external view returns (Task memory) {\n        return _getTask(taskId);\n    }\n\n    function getSubmissions(uint256 taskId) external view returns (Submission[] memory) {\n        _getTask(taskId);\n        return _submissions[taskId];\n    }\n\n    function getSubmission(uint256 taskId, uint256 submissionId) external view returns (Submission memory) {\n        _getTask(taskId);\n        if (submissionId == 0 || submissionId > _submissions[taskId].length) {\n            revert SubmissionNotFound(taskId, submissionId);\n        }\n        return _submissions[taskId][submissionId - 1];\n    }\n\n    function _getTask(uint256 taskId) private view returns (Task storage t) {\n        t = _tasks[taskId];\n        if (t.poster == address(0)) revert TaskNotFound(taskId);\n    }\n}\n"
+      }
+    }
+  }
+}
