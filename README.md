@@ -7,6 +7,7 @@
 | Name | Roll no | Main part (contract / backend / frontend) |
 |---|---|---|
 | Hassan Ali Waqar | 23i-0126 | Smart contract, backend indexer & API, React frontend |
+| Syed Ali Haider Naqvi | 23i-0122 | Smart contract, backend indexer & API, MetaMask |
 
 ## Architecture
 
